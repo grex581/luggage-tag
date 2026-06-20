@@ -1,0 +1,116 @@
+import { createClient } from "@/lib/supabase-server";
+import { redirect } from "next/navigation";
+import SettingsForm from "./SettingsForm";
+
+async function updateSettings(formData) {
+  "use server";
+  const supabase = createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) return { error: "Not logged in." };
+
+  const nickname = (formData.get("nickname") || "").toString().slice(0, 60);
+  const notifyEmail = (formData.get("notify_email") || "").toString().trim();
+  const tagId = formData.get("tag_id");
+
+  await supabase.from("tags").update({ nickname }).eq("public_id", tagId).eq("owner_id", user.id);
+
+  await supabase
+    .from("owner_settings")
+    .upsert({ owner_id: user.id, notify_email: notifyEmail || user.email, notify_enabled: true });
+
+  return { success: true };
+}
+
+export default async function Dashboard() {
+  const supabase = createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+
+  if (!user) {
+    redirect("/login");
+  }
+
+  const { data: tags } = await supabase
+    .from("tags")
+    .select("public_id, nickname, created_at")
+    .eq("owner_id", user.id);
+
+  const { data: settings } = await supabase
+    .from("owner_settings")
+    .select("notify_email")
+    .eq("owner_id", user.id)
+    .single();
+
+  let messages = [];
+  if (tags && tags.length > 0) {
+    const { data: tagRows } = await supabase
+      .from("tags")
+      .select("id, public_id")
+      .eq("owner_id", user.id);
+
+    const tagIds = tagRows?.map((t) => t.id) || [];
+
+    if (tagIds.length > 0) {
+      const { data: msgs } = await supabase
+        .from("messages")
+        .select("id, message, sender_contact, created_at, tag_id")
+        .in("tag_id", tagIds)
+        .order("created_at", { ascending: false })
+        .limit(20);
+      messages = msgs || [];
+    }
+  }
+
+  return (
+    <main className="container" style={{ maxWidth: 560 }}>
+      <p className="eyebrow">Dashboard</p>
+      <h1 style={{ fontSize: '1.7rem', marginTop: 8, marginBottom: 24 }}>
+        Your tags
+      </h1>
+
+      {(!tags || tags.length === 0) && (
+        <div className="notice">
+          You don't have any tags yet.{" "}
+          <a href="/claim" style={{ textDecoration: "underline" }}>
+            Claim one here
+          </a>
+          .
+        </div>
+      )}
+
+      {tags?.map((tag) => (
+        <div key={tag.public_id} className="tag-stub">
+          <SettingsForm
+            tag={tag}
+            currentEmail={settings?.notify_email || user.email}
+            action={updateSettings}
+          />
+        </div>
+      ))}
+
+      {messages.length > 0 && (
+        <>
+          <h2 style={{ fontSize: '1.2rem', marginTop: 32, marginBottom: 12 }}>
+            Recent messages
+          </h2>
+          {messages.map((m) => (
+            <div
+              key={m.id}
+              className="notice"
+              style={{ marginBottom: 10, background: "white" }}
+            >
+              <div style={{ fontSize: '0.75rem', color: '#9a9082', marginBottom: 4 }}>
+                {new Date(m.created_at).toLocaleString()}
+              </div>
+              <div>{m.message}</div>
+              {m.sender_contact && (
+                <div style={{ fontSize: '0.85rem', marginTop: 6, color: '#6b6358' }}>
+                  Reply to: {m.sender_contact}
+                </div>
+              )}
+            </div>
+          ))}
+        </>
+      )}
+    </main>
+  );
+}
